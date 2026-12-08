@@ -177,7 +177,7 @@ export function uid() {
 // als iemand op twee toestellen tegelijk voor het eerst inlogt.
 // Verhoog WELCOME_VERSION telkens de inhoud verandert: via Nieuw → Rondleiding
 // krijgt een verouderde rondleiding dan de nieuwe inhoud.
-export const WELCOME_VERSION = 5;
+export const WELCOME_VERSION = 6;
 
 const welcomeSticker = (key, x, y, size, rot) => ({ id: uid(), kind: 'sticker', key, x, y, w: size, h: size, rot });
 
@@ -189,6 +189,7 @@ export function welcomeContent() {
     'Selecteer dit blaadje en tik op een +',
     'Sleep een + naar een ander blaadje om ze te verbinden',
     'Versleep mij: mijn takken gaan mee',
+    'Overhoren (vraagteken bovenaan): de tekst verdwijnt, jij raadt',
   ], W, 200);
   const items = [
     label(0, -130, 'Welkom bij Notitiemaker 👋', 58),
@@ -249,6 +250,12 @@ export function welcomeContent() {
     ], W, 200),
     mindmap,
     { ...sticky(col(2) + 60, row3 + 30, 'blauw', 'Een tak', ['Ik beweeg mee met Mindmap'], 260, 120), parent: mindmap.id },
+    sticky(col(0), row3 + 300, 'blauw', 'Focus-timer', [
+      'Het klokje bovenaan: kies een doel en een tijd',
+      'Of een pomodoro: 25/5 of 50/10',
+      'Hou de app open: het scherm blijft aan',
+      'Niets wordt bewaard',
+    ], W, 200),
     sticky(col(3), row3, 'roze', 'Flashcards', [
       'Nieuw → Flashcards: typ je kaarten of plak een lijst',
       'Leren in 4 stappen: bekijken, kiezen, omdraaien, typen',

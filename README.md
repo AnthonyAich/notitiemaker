@@ -31,6 +31,8 @@ De app is gemaakt met gewone HTML, CSS en JavaScript, zonder build-stap. Je host
   - **Richting**: voor → achter, achter → voor, of door elkaar. De voortgang wordt per richting apart bijgehouden.
   - **Herhalen**: gekende kaarten komen terug na 1, 3, 7, 14 en 30 dagen. In de bibliotheek zie je hoeveel er te herhalen zijn. Wist je een kaart niet meer, dan gaat ze terug naar het leren.
   - Elk antwoord wordt meteen op je toestel bewaard en na elke ronde naar de Sheet gestuurd. Leer je op twee toestellen, dan wordt de voortgang per kaart samengevoegd. Opnieuw beginnen kan via de documentnaam → *Voortgang wissen*.
+- **Focus-timer** (het klokje bovenaan): kies een doel en een tijd (15, 25, 45 of 60 minuten), of een pomodoro van 25/5 of 50/10 met na vier blokken een lange pauze van 15 minuten. De pauze start vanzelf, het volgende blok wanneer jij wilt. Een open regel uit een blaadje kan je doel zijn en op het einde afgevinkt worden. De timer wordt niet bewaard: sluit je de app, dan is hij weg. Hou de app open, want op de achtergrond kan een web-app geen geluid geven.
+- **Overhoren** (vraagteken in de werkbalk van een whiteboard): de takken van een mindmap worden grijs, en bij losse blaadjes verdwijnen de regels. Tik op een blaadje, typ wat je weet en vergelijk, of zeg zelf of je het wist. Je document verandert daarbij niet.
 - **Ongedaan maken / opnieuw** (⌘Z / ⇧⌘Z), een back-up als .json en het terugzetten ervan.
 - **Afdrukken of opslaan als PDF** (⌘P of het printer-icoon): een notebook wordt één A4 per pagina, een whiteboard past op één liggende A4, flashcards worden een lijst met twee kolommen. Kies in het afdrukvenster *Opslaan als PDF*.
 - **Prullenbak**: verwijderde documenten blijven 30 dagen bewaard en kun je terugzetten.
@@ -174,6 +176,8 @@ Open daarna <http://localhost:5173>. Dubbelklikken op `index.html` werkt niet, o
 | `js/pages.js` | Pagina-overzicht van een notebook |
 | `js/cards.js` | Flashcards: kaarten ingeven, lijst plakken en het leerscherm |
 | `js/learn.js` | Flashcards: stappen, rondes, herhalen en antwoorden controleren |
+| `js/focus.js` | Focus-timer: blok en pomodoro |
+| `js/quiz.js` | Overhoren: wat verborgen wordt en wat je typte vergelijken |
 | `js/versions.js` | Versiegeschiedenis op het toestel |
 | `js/ocr.js` | Handschrift omzetten naar afbeeldingen voor de tekstherkenning |
 | `js/fx.js` | Confetti |

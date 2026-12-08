@@ -3,6 +3,7 @@
 import { strokePath, hitStroke, strokeBBox, strokeInPolygon, pointInPolygon, recognizeShape } from './ink.js';
 import { PAGE_W, PAGE_H, STICKY_COLORS, INK_COLORS, coverSVG, weekPageSVG, pageTop, pageIndexAt, snapToPaper, linkPath, uid, lineDate } from './model.js';
 import { confetti } from './fx.js';
+import { quizzable } from './quiz.js';
 import { stickerParts, stickerFromStrokes } from './stickers.js';
 import { esc, icon } from './ui.js';
 
@@ -192,6 +193,7 @@ export class Board {
     this.spaceDown = false;
     this.undoStack = [];
     this.redoStack = [];
+    this.quiz = null; // overhoren: { state: Map(id → { shown, grade }) }; wordt nooit bewaard
 
     this.el = document.createElement('div');
     this.el.className = 'board';
@@ -292,7 +294,55 @@ export class Board {
     this.cb.onHistory?.(this.undoStack.length > 0, this.redoStack.length > 0);
   }
 
+  // ---------- overhoren ----------
+  // Verbergt de tekst van blaadjes; het document zelf verandert nooit.
+
+  startQuiz() {
+    this.finishEdit();
+    this.select(null);
+    this.setLasso(null);
+    this.quiz = { state: new Map() };
+    this.el.classList.add('quizzing');
+    this.renderItems();
+  }
+
+  stopQuiz() {
+    if (!this.quiz) return;
+    this.quiz = null;
+    this.el.classList.remove('quizzing');
+    this.renderItems();
+  }
+
+  quizInfo() {
+    const ids = [...quizzable(this.c.items).keys()];
+    const st = id => this.quiz?.state.get(id) || {};
+    return { total: ids.length, shown: ids.filter(id => st(id).shown).length, good: ids.filter(id => st(id).grade === 'good').length };
+  }
+
+  quizSet(id, values) {
+    if (!this.quiz) return;
+    this.quiz.state.set(id, { ...this.quiz.state.get(id), ...values });
+    this.renderItems();
+  }
+
+  quizShowAll() {
+    if (!this.quiz) return;
+    for (const id of quizzable(this.c.items).keys()) this.quiz.state.set(id, { ...this.quiz.state.get(id), shown: true });
+    this.renderItems();
+  }
+
+  decorateQuiz() {
+    for (const [id, q] of quizzable(this.c.items)) {
+      const el = this.itemEl(id);
+      if (!el) continue;
+      const st = this.quiz.state.get(id) || {};
+      el.classList.add('quiz-item', st.shown ? 'quiz-shown' : q.hideTitle ? 'quiz-hidden' : 'quiz-lines');
+      if (st.grade) el.classList.add(`quiz-${st.grade}`);
+    }
+  }
+
   undo() {
+    if (this.quiz) return;
     this.finishEdit();
     if (!this.undoStack.length) return;
     this.redoStack.push(this.snapshot());
@@ -302,6 +352,7 @@ export class Board {
   }
 
   redo() {
+    if (this.quiz) return;
     this.finishEdit();
     if (!this.redoStack.length) return;
     this.undoStack.push(this.snapshot());
@@ -415,6 +466,7 @@ export class Board {
 
   renderItems() {
     this.itemsLayer.innerHTML = this.c.items.map(it => itemHTML(it, this.selected)).join('');
+    if (this.quiz) this.decorateQuiz();
     this.renderLinks();
     this.renderLasso();
     this.updateBar();
@@ -978,6 +1030,12 @@ export class Board {
     }
     if (this.pointers.size > 2) return;
 
+    // Overhoren: slepen schuift, tikken op een blaadje raadt. Niets anders.
+    if (this.quiz) {
+      this.action = { type: 'pan', sx: px, sy: py, v0: { ...this.view }, quizId: e.target.closest('.item')?.dataset.id };
+      return;
+    }
+
     let tool = this.tool;
     // Met een Apple Pencil schuift een vinger het canvas; zonder pencil tekent de vinger.
     if (e.button === 1 || this.spaceDown || (e.pointerType === 'touch' && this.penSeen && tool !== 'select')) tool = 'pan';
@@ -1277,6 +1335,12 @@ export class Board {
         else if (!target) this.addChild(a.id, a.dir, this.toWorld(...this.local(e)));
         break;
       }
+      case 'pan': {
+        if (!commit || !e || !a.quizId || !this.quiz) return;
+        const [px, py] = this.local(e);
+        if (Math.hypot(px - a.sx, py - a.sy) < 10) this.cb.onQuizTap?.(a.quizId);
+        break;
+      }
       case 'create': {
         if (!commit || !e) return;
         const [px, py] = this.local(e);
@@ -1354,6 +1418,14 @@ export class Board {
 
   // Sneltoetsen. Geeft true terug als de toets verwerkt is.
   key(e) {
+    if (this.quiz) {
+      // Tijdens het overhoren verandert niets: alleen zoomen, schuiven en stoppen.
+      const z = { '0': () => this.fit(), '+': () => this.zoomBy(1.25), '=': () => this.zoomBy(1.25), '-': () => this.zoomBy(0.8) }[e.key];
+      if (e.key === 'Escape') { this.cb.onQuizStop?.(); return true; }
+      if (e.key === ' ') { this.spaceDown = true; return true; }
+      if (z && !e.metaKey && !e.ctrlKey) { z(); return true; }
+      return e.metaKey || e.ctrlKey ? ['z', 'y', 'd'].includes(e.key.toLowerCase()) : true;
+    }
     if (this.editing) return false;
     const mod = e.metaKey || e.ctrlKey;
     const k = e.key.toLowerCase();

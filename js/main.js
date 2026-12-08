@@ -2,6 +2,9 @@
 import { store } from './store.js';
 import { Board } from './board.js';
 import { CardsView } from './cards.js';
+import { FocusTimer, MODES, LONG_EVERY } from './focus.js';
+import { quizzable, compareTyped, grade as quizGrade } from './quiz.js';
+import { confetti } from './fx.js';
 import { stats as learnStats, keepProgress, hasProgress, clearProgress } from './learn.js';
 import { newDoc, cloneDoc, welcomeDoc, welcomeContent, WELCOME_VERSION, uid, docText, stickyStats, COVERS, PAPERS, STICKY_COLORS, INK_COLORS, HL_COLORS, BOARD_TEMPLATES } from './model.js';
 import { thumbSVG } from './thumb.js';
@@ -67,6 +70,7 @@ function shell() {
     </aside>
     <main class="lib-main">
       <header class="lib-top">
+        <button class="focus-btn" data-focus></button>
         <label class="search">${icon('search')}<input id="search" type="search" placeholder="Zoeken in titels, notities en handschrift"></label>
       </header>
       <h1 id="libTitle">Documenten</h1>
@@ -89,6 +93,7 @@ function shell() {
         <button class="icon-btn" id="homeBtn" title="Terug naar documenten">${icon('home')}</button>
         <div class="ed-tablist" id="tabList" role="tablist"></div>
         <button class="icon-btn" id="newTabBtn" title="Nieuw tabblad" aria-label="Nieuw tabblad">${icon('plus')}</button>
+        <button class="focus-btn" data-focus></button>
         <button class="icon-btn ed-sync" id="edSync" title="Synchronisatie"></button>
       </div>
       <div class="ed-tools">
@@ -102,6 +107,7 @@ function shell() {
         <div class="grp">
           <button class="icon-btn" id="pagesBtn" title="Pagina's: verplaatsen, dupliceren, verwijderen">${icon('pages')}</button>
           <button class="icon-btn" id="addPageBtn" title="Pagina toevoegen">${icon('filePlus')}</button>
+          <button class="icon-btn" id="quizBtn" title="Overhoren: de tekst van je blaadjes verbergen en raden">${icon('quiz')}</button>
           <button class="icon-btn" id="printBtn" title="Afdrukken of opslaan als PDF">${icon('printer')}</button>
           <button class="icon-btn" id="fitBtn" title="Alles in beeld (0)">${icon('fit')}</button>
         </div>
@@ -534,10 +540,38 @@ async function openWelcome() {
 }
 
 // Wie (na de eerste synchronisatie) nog geen enkel document heeft, krijgt de rondleiding.
+// Wat is er nieuw? Eén keer per toestel, kort. Verhoog NEWS_VERSION bij een nieuwe melding.
+const NEWS_KEY = 'notitiemaker.nieuws';
+const NEWS_VERSION = 1;
+
+function readNews() {
+  try { return +localStorage.getItem(NEWS_KEY) || 0; } catch { return NEWS_VERSION; }
+}
+
+function markNews() {
+  try { localStorage.setItem(NEWS_KEY, String(NEWS_VERSION)); } catch { /* niet erg */ }
+}
+
+function showNews() {
+  if (readNews() >= NEWS_VERSION) return;
+  markNews();
+  dialog({
+    title: 'Nieuw in Notitiemaker ✨',
+    submit: 'Leuk!',
+    cancel: '',
+    body: `<ul class="news">
+      <li>${icon('clock')}<span><b>Focus-timer:</b> het klokje bovenaan. Kies een doel en een tijd, of een pomodoro.</span></li>
+      <li>${icon('quiz')}<span><b>Overhoren:</b> het vraagteken op een whiteboard verbergt je blaadjes. Raad wat erop stond.</span></li>
+    </ul>`,
+  });
+}
+
 function maybeWelcome() {
   if (S.welcomeChecked || !store.session || store.status.state !== 'ok') return;
   S.welcomeChecked = true;
-  if (Object.values(store.docs).some(d => d.type !== 'stickers')) return;
+  // Nieuwe gebruikers krijgen het welkom-bord en geen nieuwsmelding.
+  if (Object.values(store.docs).some(d => d.type !== 'stickers')) return showNews();
+  markNews();
   const doc = welcomeDoc(store.session.id || store.session.username);
   store.save(doc);
   if (!S.doc) openDoc(doc.id);
@@ -645,6 +679,8 @@ function showEditor(doc) {
   $('editor').hidden = false;
   $('editor').classList.toggle('is-notebook', doc.type === 'notebook');
   $('editor').classList.toggle('is-cards', doc.type === 'cards');
+  $('editor').classList.remove('is-quiz');
+  $('quizBtn').hidden = doc.type !== 'board';
   renderTabs();
   $('addPageBtn').hidden = doc.type !== 'notebook';
   $('pagesBtn').hidden = doc.type !== 'notebook';
@@ -674,6 +710,8 @@ function showEditor(doc) {
       toast('Bewaard bij Mijn stickers ✓ Kies het stickers-icoon om hem te plakken.');
     },
     onMessage: msg => toast(msg),
+    onQuizTap: quizTap,
+    onQuizStop: stopQuiz,
   });
   setTool(S.board.tool);
 }
@@ -1188,7 +1226,277 @@ function reloadOpenDoc() {
   S.board.load(fresh);
   S.board.resetHistory();
   renderTabs();
+  if (S.board.quiz) renderQuizBar();
 }
+
+// ---------- overhoren ----------
+
+function startQuiz() {
+  if (!S.board?.startQuiz) return;
+  if (!quizzable(S.doc.content.items).size) return toast('Hier staan geen blaadjes om te overhoren.');
+  S.board.startQuiz();
+  $('editor').classList.add('is-quiz');
+  renderQuizBar();
+}
+
+function stopQuiz() {
+  if (!S.board?.quiz) return;
+  S.board.stopQuiz();
+  $('editor').classList.remove('is-quiz');
+  renderSubbar();
+}
+
+function renderQuizBar() {
+  const i = S.board.quizInfo();
+  $('subbar').classList.remove('stickers');
+  $('subbar').innerHTML = `<span class="hint"><span class="q-word">Overhoren · </span>${i.shown} van ${i.total} · ${i.good} gekend</span>
+    <button class="quiz-act" data-quiz="all">Alles tonen</button>
+    <button class="quiz-act" data-quiz="reset">Opnieuw</button>
+    <button class="quiz-act on" data-quiz="stop">Stoppen</button>`;
+}
+
+const quizParts = (it, hideTitle) => [...(hideTitle && it.title?.trim() ? [it.title.trim()] : []), ...(it.lines || []).map(l => l.text.trim()).filter(Boolean)];
+
+async function quizTap(id) {
+  const it = S.board?.item(id), q = it && quizzable(S.doc.content.items).get(id);
+  if (!q || S.board.quiz.state.get(id)?.shown) return;
+  const res = await dialog({
+    title: q.hideTitle ? 'Wat staat hier?' : it.title || 'Wat staat hier?',
+    submit: 'Toon',
+    body: `<p class="muted">${q.hideTitle ? 'Een tak van je mindmap: de titel en wat eronder staat.' : 'Welke regels horen bij dit blaadje?'} Typ wat je weet, of tik meteen op Toon.</p>
+      <textarea class="fc-paste" name="typed" rows="4" autofocus autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Eén ding per regel"></textarea>`,
+  });
+  if (!res || !S.board?.quiz) return;
+  S.board.quizSet(id, { shown: true });
+  let g = null;
+  if (res.typed.trim()) {
+    const r = compareTyped(res.typed, it, q.hideTitle);
+    g = quizGrade(r.score);
+    await dialog({
+      title: `${r.parts.filter(p => p.ok).length} van ${r.parts.length}`,
+      submit: 'Verder',
+      cancel: '',
+      body: `<ul class="quiz-result">${r.parts.map(p => `<li class="${p.ok ? 'ok' : 'no'}">${p.ok ? '✓' : '✗'} ${esc(p.text)}</li>`).join('')}</ul>`,
+    });
+  } else {
+    await dialog({
+      title: 'Wist je het?',
+      submit: '',
+      cancel: '',
+      body: `<ul class="quiz-result">${quizParts(it, q.hideTitle).map(t => `<li>${esc(t)}</li>`).join('')}</ul>
+        <div class="dlg-actions quiz-grades"><button type="button" class="btn bad" data-g="bad">Niet</button><button type="button" class="btn half" data-g="half">Half</button><button type="button" class="btn good" data-g="good">Wist ik</button></div>`,
+      onOpen(d) {
+        d.classList.add('no-submit');
+        d.addEventListener('click', e => { const b = e.target.closest('[data-g]'); if (b) { g = b.dataset.g; d.close('ok'); } });
+      },
+    });
+  }
+  if (g && S.board?.quiz) S.board.quizSet(id, { grade: g });
+  if (S.board?.quiz) renderQuizBar();
+}
+
+// ---------- focus-timer ----------
+// Een lopend proces: er wordt niets bewaard, ook niet op dit toestel.
+
+const timer = new FocusTimer();
+let audio = null, wake = null;
+
+function unlockAudio() {
+  try {
+    audio ||= new (window.AudioContext || window.webkitAudioContext)();
+    audio.resume();
+  } catch { audio = null; }
+}
+
+function beep() {
+  if (!audio) return;
+  // iOS zet het geluid stil als de app op de achtergrond stond.
+  audio.resume?.();
+  const t = audio.currentTime;
+  [[0, 784], [0.25, 784], [0.5, 1046]].forEach(([d, f]) => {
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = f;
+    g.gain.setValueAtTime(0.0001, t + d);
+    g.gain.exponentialRampToValueAtTime(0.25, t + d + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.2);
+    o.connect(g).connect(audio.destination);
+    o.start(t + d);
+    o.stop(t + d + 0.22);
+  });
+}
+
+// Het scherm wakker houden zolang de timer loopt (waar de browser dat kan).
+async function keepAwake(on) {
+  try {
+    if (on && !wake && document.visibilityState === 'visible' && navigator.wakeLock) {
+      wake = await navigator.wakeLock.request('screen');
+      wake.addEventListener('release', () => { wake = null; });
+    } else if (!on && wake) {
+      await wake.release();
+      wake = null;
+    }
+  } catch { wake = null; }
+}
+
+const fmtLeft = ms => { const s = Math.ceil(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+
+function renderFocus() {
+  const s = timer.state();
+  const rest = s.running && s.phase === 'rest';
+  for (const b of document.querySelectorAll('[data-focus]')) {
+    b.className = `focus-btn${s.running ? ' running' : ''}${rest ? ' rest' : ''}${s.paused ? ' paused' : ''}${s.done ? ' done' : ''}`;
+    if (!s.running) {
+      b.innerHTML = icon('clock');
+      b.title = 'Focus-timer: een doel met een timer, of een pomodoro';
+      continue;
+    }
+    const where = s.mode !== 'block' ? `blok ${((s.block - 1) % LONG_EVERY) + 1} van ${LONG_EVERY}` : '';
+    const label = rest ? 'pauze' : [where, s.goal].filter(Boolean).join(' · ');
+    b.innerHTML = `${icon(rest ? 'coffee' : 'clock')}<span class="focus-time">${s.paused ? '⏸ ' : ''}${fmtLeft(s.left)}</span>${label ? `<span class="focus-goal">${esc(label)}</span>` : ''}`;
+    b.title = rest ? 'Pauze' : s.goal || 'Focus-timer';
+  }
+}
+
+function openLines() {
+  const docs = store.list()
+    .filter(d => (d.type === 'board' || d.type === 'notebook') && !d.trashedAt)
+    .sort((a, b) => (b.id === S.doc?.id) - (a.id === S.doc?.id) || b.updatedAt - a.updatedAt);
+  const out = [];
+  for (const d of docs) {
+    for (const it of d.content.items || []) {
+      if (it.kind !== 'sticky') continue;
+      (it.lines || []).forEach((l, i) => {
+        if (!l.hl && l.text.trim() && out.length < 6) out.push({ docId: d.id, itemId: it.id, line: i, text: l.text.trim() });
+      });
+    }
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+
+async function openFocusPanel() {
+  const lines = openLines();
+  const short = t => (t.length > 34 ? `${t.slice(0, 33)}…` : t);
+  const res = await dialog({
+    title: 'Focus-timer',
+    submit: 'Start',
+    body: `
+      <label class="field"><span>Waar werk je aan?</span><input name="goal" placeholder="bv. H3 samenvatten" autocomplete="off" autofocus></label>
+      ${lines.length ? `<div class="chips">${lines.map((l, i) => `<button type="button" class="chip" data-sugg="${i}">${esc(short(l.text))}</button>`).join('')}</div>` : ''}
+      <input type="hidden" name="src" value="">
+      <div class="field"><span>Hoe</span><div class="templates">
+        ${Object.entries(MODES).map(([k, m], i) => `<label class="tpl"><input type="radio" name="mode" value="${k}"${i ? '' : ' checked'}><span>${m.label}</span></label>`).join('')}
+      </div></div>
+      <div class="field focus-min"><span>Minuten</span><div class="templates mins">
+        ${MODES.block.work.map(n => `<label class="tpl"><input type="radio" name="min" value="${n}"${n === 25 ? ' checked' : ''}><span>${n}</span></label>`).join('')}
+      </div></div>`,
+    onOpen(d) {
+      const f = d.querySelector('form');
+      d.addEventListener('click', e => {
+        const b = e.target.closest('[data-sugg]');
+        if (!b) return;
+        f.elements.goal.value = lines[+b.dataset.sugg].text;
+        f.elements.src.value = b.dataset.sugg;
+      });
+      f.addEventListener('change', () => { d.querySelector('.focus-min').hidden = f.elements.mode.value !== 'block'; });
+      // Geluid en wakker blijven mogen alleen na een tik.
+      f.addEventListener('submit', () => { unlockAudio(); keepAwake(true); });
+    },
+  });
+  if (!res) return keepAwake(false);
+  const goal = res.goal.trim();
+  const src = res.src !== '' && lines[+res.src]?.text === goal ? lines[+res.src] : null;
+  timer.start({ mode: res.mode, minutes: +res.min || 25, goal, source: src });
+  renderFocus();
+}
+
+function focusMenu(anchor) {
+  const s = timer.state();
+  if (s.done) return showEndCard();
+  popMenu(anchor, [
+    s.paused
+      ? { icon: 'play', label: 'Verder', action: () => { timer.resume(); renderFocus(); } }
+      : { icon: 'pause', label: 'Pauzeren', action: () => { timer.pause(); renderFocus(); } },
+    { icon: 'plus', label: '5 minuten erbij', action: () => { timer.addMinutes(5); renderFocus(); } },
+    ...(s.mode !== 'block' ? [{ icon: 'skip', label: s.phase === 'rest' ? 'Pauze overslaan' : 'Naar de pauze', action: () => { timer.skip(); renderFocus(); } }] : []),
+    '-',
+    { icon: 'x', label: 'Stoppen', danger: true, action: () => { timer.stop(); keepAwake(false); renderFocus(); } },
+  ]);
+}
+
+// Kwam het doel uit een blaadje, dan kan het daar afgevinkt worden.
+function tickSource(src) {
+  const live = S.doc?.id === src.docId && S.board?.item;
+  // Eerst bewaren wat je misschien net in dat blaadje typte.
+  if (live) S.board.finishEdit();
+  const doc = live ? S.doc : store.get(src.docId);
+  const l = doc?.content.items?.find(i => i.id === src.itemId)?.lines?.[src.line];
+  if (!l || l.text?.trim() !== src.text) return toast('Die regel is intussen veranderd. Vink ze zelf af.');
+  if (l.hl) return;
+  if (live) S.board.pushUndo(S.board.snapshot());
+  l.hl = true;
+  if (live) { S.board.renderItems(); S.board.changed(); } else { store.save(doc); if (!$('library').hidden) renderLibrary(); }
+}
+
+let endCard = null;
+
+async function showEndCard() {
+  endCard?.close();
+  const s = timer.state();
+  if (!s.running) return;
+  const tick = s.source ? '<label class="check"><input type="checkbox" name="tick"> Ook afvinken in het blaadje</label>' : '';
+  let title, body, choices;
+  if (s.mode === 'block') {
+    if (!s.done) return;
+    title = 'Tijd om!';
+    body = `${s.goal ? `<p class="focus-goal-big">${esc(s.goal)}</p>` : ''}${tick}`;
+    choices = [['more', 'Nog 5 minuten', 'ghost'], ['stop', 'Klaar', 'ghost'], ['win', 'Gelukt 🎉', 'primary']];
+  } else if (s.phase === 'rest' && !s.done) {
+    title = `Blok ${((s.block - 1) % LONG_EVERY) + 1} klaar!`;
+    body = `<p class="muted">De pauze van ${Math.round(s.left / 60000)} minuten loopt.</p>${s.goal ? `<p class="focus-goal-big">${esc(s.goal)}</p>` : ''}${tick}`;
+    choices = [['ok', 'Oké', 'ghost'], ['win', 'Gelukt 🎉', 'primary']];
+  } else if (s.phase === 'rest') {
+    title = 'De pauze is voorbij';
+    body = `<label class="field"><span>Doel voor het volgende blok</span><input name="goal" value="${esc(s.goal)}" autocomplete="off"></label>`;
+    choices = [['stop', 'Stoppen', 'ghost'], ['next', 'Volgend blok', 'primary']];
+  } else return;
+  let pick = null;
+  const data = await dialog({
+    title,
+    submit: '',
+    cancel: '',
+    body: `${body}<div class="dlg-actions">${choices.map(([v, l, c]) => `<button type="button" class="btn ${c}" data-pick="${v}">${l}</button>`).join('')}</div>`,
+    onOpen(d) {
+      endCard = d;
+      d.classList.add('no-submit');
+      d.addEventListener('click', e => { const b = e.target.closest('[data-pick]'); if (b) { pick = b.dataset.pick; unlockAudio(); d.close('ok'); } });
+      d.addEventListener('close', () => { if (endCard === d) endCard = null; });
+    },
+  });
+  if (!pick && data) pick = choices.at(-1)[0]; // Enter in het tekstvak = de hoofdknop
+  if (!pick) return renderFocus();
+  if (pick === 'win') {
+    if (s.source && data?.tick) { tickSource(s.source); timer.source = null; }
+    const from = document.querySelector('.focus-btn:not([hidden])');
+    if (from) confetti(document.body, from, ['#ffd43b', '#74c0fc', '#f783ac', '#69db7c']);
+  }
+  if (pick === 'more') timer.addMinutes(5);
+  if (pick === 'next') {
+    const goal = (data?.goal ?? s.goal).trim();
+    if (goal !== s.goal) { timer.goal = goal; timer.source = null; }
+    timer.next();
+  }
+  if (pick === 'stop' || (pick === 'win' && s.mode === 'block')) { timer.stop(); keepAwake(false); }
+  renderFocus();
+}
+
+let endQueued = false;
+timer.addEventListener('end', () => {
+  beep();
+  if (endQueued) return;
+  endQueued = true;
+  queueMicrotask(() => { endQueued = false; showEndCard(); });
+});
 
 function bindEvents() {
   document.querySelector('.sidebar nav').addEventListener('click', e => {
@@ -1259,12 +1567,25 @@ function bindEvents() {
     S.board.finishEdit();
     openPageOverview(document.querySelector('#editor .ed-body'), S.board);
   });
+  $('quizBtn').addEventListener('click', () => (S.board?.quiz ? stopQuiz() : startQuiz()));
+  document.addEventListener('click', e => {
+    const b = e.target.closest('[data-focus]');
+    if (b) (timer.running ? focusMenu(b) : openFocusPanel());
+  });
+  setInterval(() => { if (timer.running) { timer.tick(); renderFocus(); } }, 1000);
   $('printBtn').addEventListener('click', () => { S.board.finishEdit(); flushSave(); printDoc(S.doc); });
   $('fitBtn').addEventListener('click', () => S.board.fit());
   $('zoomLabel').addEventListener('click', () => S.board.fit());
   $('zoomIn').addEventListener('click', () => S.board.zoomBy(1.25));
   $('zoomOut').addEventListener('click', () => S.board.zoomBy(0.8));
   $('subbar').addEventListener('click', async e => {
+    const qa = e.target.closest('[data-quiz]');
+    if (qa) {
+      if (qa.dataset.quiz === 'stop') stopQuiz();
+      else if (qa.dataset.quiz === 'all') { S.board.quizShowAll(); renderQuizBar(); }
+      else { S.board.startQuiz(); renderQuizBar(); }
+      return;
+    }
     const del = e.target.closest('[data-st-del]');
     if (del) {
       e.stopPropagation();
@@ -1305,7 +1626,10 @@ function bindEvents() {
   addEventListener('online', () => store.sync());
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { flushSave(); store.sync(); queueOcr(S.doc); }
-    else store.sync();
+    else {
+      store.sync();
+      if (timer.running) { audio?.resume?.(); timer.tick(); renderFocus(); keepAwake(true); }
+    }
   });
   setInterval(() => { if (!document.hidden) store.sync(); }, 60000);
 
@@ -1359,6 +1683,7 @@ ensureStickerDefs();
 shell();
 bindEvents();
 renderStatus();
+renderFocus();
 if (store.session) {
   startSession();
   store.sync();
